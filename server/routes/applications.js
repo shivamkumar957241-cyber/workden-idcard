@@ -135,8 +135,9 @@ router.get('/my', requireAuth, (req, res) => {
 // GET /api/applications - Admin: List all applications with filters
 router.get('/', requireAuth, requireAdmin, (req, res) => {
   try {
-    const { status, search, application_type, page = 1, limit = 50 } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
+    const { status, search, application_type, page = 1, limit } = req.query;
+    const parsedLimit = limit && limit !== 'ALL' ? parseInt(limit, 10) : 0;
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
 
     let query = `
       SELECT a.*, u.email as applicant_email
@@ -161,15 +162,24 @@ router.get('/', requireAuth, requireAdmin, (req, res) => {
     }
 
     const total = db.prepare(`SELECT COUNT(*) as count FROM (${query})`).get(...params).count;
-    query += ' ORDER BY a.created_at DESC LIMIT ? OFFSET ?';
-    params.push(parseInt(limit), offset);
+    query += ' ORDER BY a.created_at DESC';
+    if (parsedLimit > 0) {
+      const offset = (parsedPage - 1) * parsedLimit;
+      query += ' LIMIT ? OFFSET ?';
+      params.push(parsedLimit, offset);
+    }
 
     const apps = db.prepare(query).all(...params);
 
     res.json({
       success: true,
       data: apps,
-      pagination: { total, page: parseInt(page), limit: parseInt(limit), pages: Math.ceil(total / parseInt(limit)) }
+      pagination: {
+        total,
+        page: parsedPage,
+        limit: parsedLimit > 0 ? parsedLimit : total,
+        pages: parsedLimit > 0 ? Math.ceil(total / parsedLimit) : 1
+      }
     });
   } catch (err) {
     console.error('List applications error:', err);

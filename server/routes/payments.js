@@ -352,7 +352,9 @@ router.get('/my-status/:application_id', requireAuth, (req, res) => {
 router.get('/all', requireAuth, (req, res) => {
   try {
     if (req.user.role !== 'ADMIN') return res.status(403).json({ success: false, error: 'Admin access required.' });
-    const { status, type, search, page = 1, limit = 50 } = req.query;
+    const { status, type, search, page = 1, limit } = req.query;
+    const parsedLimit = limit && limit !== 'ALL' ? parseInt(limit, 10) : 0;
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
     let query = `
       SELECT pc.*, u.email as user_email, a.full_name as applicant_name, a.mobile, a.email as app_email,
              COALESCE(a.application_type, CASE WHEN pc.member_id LIKE 'WD-EMP-%' THEN 'STAFF' ELSE 'USER' END) as application_type
@@ -370,10 +372,13 @@ router.get('/all', requireAuth, (req, res) => {
       params.push(t, t, t, t);
     }
     const total = db.prepare(`SELECT COUNT(*) as c FROM (${query})`).get(...params).c;
-    query += ' ORDER BY pc.created_at DESC LIMIT ? OFFSET ?';
-    params.push(parseInt(limit), (parseInt(page) - 1) * parseInt(limit));
+    query += ' ORDER BY pc.created_at DESC';
+    if (parsedLimit > 0) {
+      query += ' LIMIT ? OFFSET ?';
+      params.push(parsedLimit, (parsedPage - 1) * parsedLimit);
+    }
     const rows = db.prepare(query).all(...params);
-    res.json({ success: true, data: rows, pagination: { total, page: parseInt(page), limit: parseInt(limit) } });
+    res.json({ success: true, data: rows, pagination: { total, page: parsedPage, limit: parsedLimit > 0 ? parsedLimit : total } });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
