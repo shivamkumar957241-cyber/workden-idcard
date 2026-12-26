@@ -20,6 +20,8 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
   const [typeFilter, setTypeFilter] = useState(filterType);
   const [selectedApp, setSelectedApp] = useState(null);
   const [processingId, setProcessingId] = useState(null);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkProcessing, setBulkProcessing] = useState(null);
   const [rejectionReason, setRejectionReason] = useState('');
   const [showRejectModal, setShowRejectModal] = useState(null);
   const [toast, setToast] = useState(null);
@@ -42,8 +44,13 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
   };
 
   useEffect(() => {
+    setSelectedIds([]);
     fetchApplications();
   }, [typeFilter]);
+
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [statusFilter]);
 
   const handleApprove = async (appId) => {
     setProcessingId(appId);
@@ -72,6 +79,34 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
 
   const handleReject = async () => {
     if (!showRejectModal) return;
+    if (showRejectModal === 'BULK') {
+      if (selectedIds.length === 0) return;
+      setBulkProcessing('reject');
+      try {
+        const res = await authFetch('/api/applications/bulk-reject', {
+          method: 'POST',
+          body: JSON.stringify({
+            ids: selectedIds,
+            rejection_reason: rejectionReason || 'Does not meet requirements.'
+          })
+        });
+        const json = await res.json();
+        if (json.success) {
+          showMsg(`${json.rejected_count} application(s) rejected.`);
+          setShowRejectModal(null);
+          setRejectionReason('');
+          setSelectedIds([]);
+          setSelectedApp(null);
+          fetchApplications();
+          onApprovalSuccess?.();
+        } else {
+          showMsg(json.error || 'Bulk reject failed', 'error');
+        }
+      } catch { showMsg('Server error', 'error'); }
+      finally { setBulkProcessing(null); }
+      return;
+    }
+
     setProcessingId(showRejectModal);
     try {
       const res = await authFetch(`/api/applications/${showRejectModal}/reject`, {
@@ -90,6 +125,37 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
       }
     } catch { showMsg('Server error', 'error'); }
     finally { setProcessingId(null); }
+  };
+
+  const handleBulkApprove = async () => {
+    if (selectedIds.length === 0) return;
+    setBulkProcessing('approve');
+    try {
+      const res = await authFetch('/api/applications/bulk-approve', {
+        method: 'POST',
+        body: JSON.stringify({ ids: selectedIds, validity_period: '1 Year' })
+      });
+      const json = await res.json();
+      if (json.success) {
+        const emailNote = json.emails_sent > 0
+          ? ` • ${json.emails_sent} email(s) sent!`
+          : '';
+        const failedNote = json.emails_failed > 0
+          ? ` (${json.emails_failed} email skipped/failed)`
+          : '';
+        showMsg(`${json.approved_count} application(s) approved${emailNote}${failedNote}`);
+        setSelectedIds([]);
+        setSelectedApp(null);
+        fetchApplications();
+        onApprovalSuccess?.();
+      } else {
+        showMsg(json.error || 'Bulk approval failed', 'error');
+      }
+    } catch {
+      showMsg('Server error during bulk approval', 'error');
+    } finally {
+      setBulkProcessing(null);
+    }
   };
 
   const handleDeleteApp = async (appId, name) => {
@@ -138,6 +204,20 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
 
   const pending = applications.filter(a => a.status === 'PENDING');
   const filtered = statusFilter === 'ALL' ? applications : applications.filter(a => a.status === statusFilter);
+  const pendingInView = filtered.filter(a => a.status === 'PENDING');
+  const allPendingSelected = pendingInView.length > 0 && pendingInView.every(a => selectedIds.includes(a.id));
+
+  const toggleSelectOne = (id) => {
+    setSelectedIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  const toggleSelectAll = () => {
+    if (allPendingSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(pendingInView.map(a => a.id));
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -224,14 +304,76 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
           <p className="text-[#888] text-sm">No applications found</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3">
-          {filtered.map(app => {
-            const badge = STATUS_BADGE[app.status] || STATUS_BADGE.PENDING;
-            return (
-              <div key={app.id} className="bg-[#171717] border border-[#353535] hover:border-[#555] rounded-2xl p-5 transition-all">
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                  <div className="flex items-start gap-4">
-                    {/* Photo */}
+        <div className="space-y-3">
+          {/* Bulk Select & Action Bar */}
+          {pendingInView.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-[#171717] border border-[#353535] rounded-2xl px-4 py-3">
+              <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={allPendingSelected}
+                  onChange={toggleSelectAll}
+                  className="w-4 h-4 rounded border-[#555] bg-[#222222] text-[#F5C542] accent-[#F5C542] cursor-pointer"
+                />
+                <span className="text-xs font-bold text-white">
+                  {allPendingSelected ? `All Pending Selected (${pendingInView.length})` : `Select All Pending (${pendingInView.length})`}
+                </span>
+              </label>
+
+              {selectedIds.length > 0 && (
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-bold text-[#F5C542] px-2.5 py-1 bg-[#F5C542]/10 border border-[#F5C542]/30 rounded-full">
+                    {selectedIds.length} selected
+                  </span>
+                  <button
+                    onClick={handleBulkApprove}
+                    disabled={!!bulkProcessing}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30 rounded-lg text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+                  >
+                    {bulkProcessing === 'approve' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    {bulkProcessing === 'approve' ? 'Approving & Sending Emails...' : `Bulk Approve (${selectedIds.length})`}
+                  </button>
+                  <button
+                    onClick={() => setShowRejectModal('BULK')}
+                    disabled={!!bulkProcessing}
+                    className="flex items-center gap-1.5 px-3.5 py-1.5 bg-red-500/15 text-red-400 border border-red-500/30 hover:bg-red-500/25 rounded-lg text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Bulk Reject ({selectedIds.length})
+                  </button>
+                  <button
+                    onClick={() => setSelectedIds([])}
+                    disabled={!!bulkProcessing}
+                    className="px-2.5 py-1.5 text-xs text-[#888] hover:text-white transition-all cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3">
+            {filtered.map(app => {
+              const badge = STATUS_BADGE[app.status] || STATUS_BADGE.PENDING;
+              const isSelected = selectedIds.includes(app.id);
+              return (
+                <div key={app.id} className={`bg-[#171717] border rounded-2xl p-5 transition-all ${
+                  isSelected ? 'border-[#F5C542]/70 bg-[#1c1a12]' : 'border-[#353535] hover:border-[#555]'
+                }`}>
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <div className="flex items-start gap-4">
+                      {app.status === 'PENDING' && (
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectOne(app.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-1.5 w-4 h-4 rounded border-[#555] bg-[#222222] text-[#F5C542] accent-[#F5C542] cursor-pointer flex-shrink-0"
+                          title="Select application"
+                        />
+                      )}
+                      {/* Photo */}
                     <div className="w-12 h-12 rounded-xl bg-black border border-[#353535] overflow-hidden flex-shrink-0">
                       {app.photo_url ? (
                         <img src={app.photo_url.startsWith('/') ? app.photo_url : app.photo_url}
@@ -451,6 +593,7 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
               </div>
             );
           })}
+          </div>
         </div>
       )}
 
@@ -458,7 +601,9 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
       {showRejectModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-[#171717] border border-[#353535] rounded-2xl p-6 w-full max-w-md shadow-2xl">
-            <h3 className="text-white font-bold text-base mb-1">Reject Application</h3>
+            <h3 className="text-white font-bold text-base mb-1">
+              {showRejectModal === 'BULK' ? `Reject ${selectedIds.length} Selected Application(s)` : 'Reject Application'}
+            </h3>
             <p className="text-[#888] text-xs mb-4">Provide a reason for rejection (optional)</p>
             <textarea
               value={rejectionReason}
@@ -468,10 +613,10 @@ export default function ApplicationsView({ onApprovalSuccess, initialStatus = 'P
               className="w-full bg-[#222222] border border-[#353535] rounded-xl px-4 py-3 text-white placeholder-[#666] text-sm focus:outline-none focus:border-red-400/50 transition-all resize-none mb-4"
             />
             <div className="flex gap-3">
-              <button onClick={handleReject} disabled={processingId === showRejectModal}
+              <button onClick={handleReject} disabled={processingId === showRejectModal || bulkProcessing === 'reject'}
                 className="flex-1 flex items-center justify-center gap-2 py-2.5 bg-red-600 hover:bg-red-500 text-white text-xs font-bold rounded-xl transition-all disabled:opacity-50 cursor-pointer">
-                {processingId === showRejectModal ? <Loader2 className="w-4 h-4 animate-spin" /> : <X className="w-4 h-4" />}
-                Confirm Reject
+                {(processingId === showRejectModal || bulkProcessing === 'reject') ? <Loader2 className="w-4 h-4 animate-spin" /> : <X className="w-4 h-4" />}
+                {showRejectModal === 'BULK' ? `Confirm Reject (${selectedIds.length})` : 'Confirm Reject'}
               </button>
               <button onClick={() => { setShowRejectModal(null); setRejectionReason(''); }}
                 className="flex-1 py-2.5 bg-[#222222] border border-[#353535] text-[#888] hover:text-white rounded-xl transition-all text-xs font-bold">
